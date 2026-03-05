@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Web 藍牙讀經播放器</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#16a085">
+    <style>
+        body { font-family: sans-serif; padding: 20px; max-width: 600px; margin: 0 auto; background-color: #f9f9f9;}
+        .card { background: white; border: 1px solid #ddd; padding: 20px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.05);}
+        #currentLine { font-size: 1.5em; font-weight: bold; color: #2c3e50; margin-top: 20px; text-align: center; min-height: 2.5em; display: flex; align-items: center; justify-content: center;}
+        .status { font-size: 0.9em; color: #16a085; text-align: center; margin-top: 10px; font-weight: bold; }
+        .form-group { margin-bottom: 15px; }
+        input[type="file"], select { margin-top: 8px; width: 100%; padding: 5px;}
+        label { font-weight: bold; color: #555;}
+    </style>
+</head>
+<body>
+    <h2>📖 藍牙讀經播放器 (PWA 版)</h2>
+    
+    <div class="card">
+        <div class="form-group">
+            <label>1. 選擇音訊檔:</label>
+            <input type="file" id="audioFile" accept="audio/*">
+        </div>
+        
+        <div class="form-group">
+            <label>2. 選擇 LRC 檔案編碼 (若亂碼請切換):</label>
+            <select id="encodingSelect">
+                <option value="utf-8">UTF-8 (預設/現代檔案)</option>
+                <option value="big5">繁體中文 (Big5)</option>
+                <option value="gbk">簡體中文 (GBK)</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label>3. 選擇經文/歌詞檔 (LRC):</label>
+            <input type="file" id="lrcFile" accept=".lrc, text/plain">
+        </div>
+    </div>
+
+    <div class="card">
+        <audio id="audioPlayer" controls style="width: 100%;"></audio>
+        <div id="currentLine">等待載入檔案...</div>
+        <div id="sysStatus" class="status">系統狀態：就緒</div>
+    </div>
+
+    <script>
+        // 【模組一：PWA Service Worker 註冊】
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js').then(() => {
+                console.log('Service Worker 註冊成功');
+            });
+        }
+
+        let lyrics = []; 
+        let currentIndex = -1;
+        const audioPlayer = document.getElementById('audioPlayer');
+        const displayEl = document.getElementById('currentLine');
+        const sysStatusEl = document.getElementById('sysStatus');
+        const encodingSelect = document.getElementById('encodingSelect');
+
+        // 【模組二：音訊載入與強制初始化 (背景穩定性強化)】
+        document.getElementById('audioFile').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            audioPlayer.src = URL.createObjectURL(file);
+            
+            // 初始化並綁定硬體按鍵 (行動裝置背景播放的關鍵)
+            updateMediaSession("準備播放...", "讀經計畫");
+            setupMediaSessionActions(); 
+            sysStatusEl.innerText = "系統狀態：背景媒體控制已啟用";
+        });
+
+        // 【模組三：多編碼 LRC 解析】
+        document.getElementById('lrcFile').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            
+            // 改用 ArrayBuffer 讀取，以利手動解碼
+            reader.onload = function(e) {
+                const buffer = e.target.result;
+                const encoding = encodingSelect.value;
+                const decoder = new TextDecoder(encoding);
+                const lrcText = decoder.decode(buffer);
+                
+                parseLRC(lrcText);
+                displayEl.innerText = `LRC 載入成功！共 ${lyrics.length} 句。`;
+            };
+            reader.readAsArrayBuffer(file);
+        });
+
+        function parseLRC(lrcText) {
+            lyrics = [];
+            const lines = lrcText.split('\n');
+            const timeRegEx = /\[(\d{2}):(\d{2})\.(\d{2,3})\]/;
+            lines.forEach(line => {
+                const match = timeRegEx.exec(line);
+                if (match) {
+                    const minutes = parseInt(match[1], 10);
+                    const seconds = parseInt(match[2], 10);
+                    const milliseconds = parseInt(match[3], 10);
+                    const msMultiplier = match[3].length === 2 ? 100 : 1000;
+                    const timeInSeconds = minutes * 60 + seconds + (milliseconds / msMultiplier);
+                    const text = line.replace(timeRegEx, '').trim();
+                    if (text) lyrics.push({ time: timeInSeconds, text: text });
+                }
+            });
+        }
+
+        // 播放進度監聽
+        audioPlayer.addEventListener('timeupdate', () => {
+            if (lyrics.length === 0) return;
+            const currentTime = audioPlayer.currentTime;
+            let newIndex = -1;
+            for (let i = 0; i < lyrics.length; i++) {
+                if (currentTime >= lyrics[i].time) newIndex = i;
+                else break; 
+            }
+            if (newIndex !== -1 && newIndex !== currentIndex) {
+                currentIndex = newIndex;
+                const currentLyric = lyrics[currentIndex].text;
+                displayEl.innerText = currentLyric;
+                updateMediaSession(currentLyric, "讀經計畫");
+            }
+        });
+
+        // 【核心：更新 Media Session】
+        function updateMediaSession(titleText, artistText) {
+            if ('mediaSession' in navigator) {
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: titleText,
+                    artist: artistText,
+                    album: "藍牙播放系統"
+                });
+            }
+        }
+
+        // 【核心：註冊作業系統實體按鍵控制 (背景穩定必備)】
+        function setupMediaSessionActions() {
+            if ('mediaSession' in navigator) {
+                navigator.mediaSession.setActionHandler('play', () => { audioPlayer.play(); });
+                navigator.mediaSession.setActionHandler('pause', () => { audioPlayer.pause(); });
+                // 即使沒有實作上一首/下一首，註冊這些事件能讓手機作業系統確信這是一個完整的播放器
+                navigator.mediaSession.setActionHandler('previoustrack', () => { audioPlayer.currentTime = 0; });
+                navigator.mediaSession.setActionHandler('nexttrack', () => { /* 預留功能 */ });
+            }
+        }
+    </script>
+</body>
+</html>
